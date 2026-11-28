@@ -1,0 +1,110 @@
+name: Build Jarvis Air APKs
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apks:
+    name: Test & Build Debug + Unsigned Release APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle (from wrapper properties)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+
+      - name: Bundle MediaPipe HandLandmarker model (offline ready)
+        run: |
+          mkdir -p app/src/main/assets
+          if [ ! -s app/src/main/assets/hand_landmarker.task ]; then
+            curl -fSL \
+              "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task" \
+              -o app/src/main/assets/hand_landmarker.task
+          fi
+          ls -lh app/src/main/assets/hand_landmarker.task
+
+      - name: Ensure debug keystore exists for Debug APK signing
+        run: |
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Run JVM & Robolectric Unit Tests
+        run: gradle :app:testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Build Unsigned Release APK
+        run: |
+          # Create temporary CI keystore solely to satisfy AGP signingConfig, then strip signature
+          # to output a clean unsigned release APK ready for user/Play signing.
+          EPHEMERAL_KS="${RUNNER_TEMP}/ci-ephemeral.jks"
+          keytool -genkeypair -v \
+            -keystore "$EPHEMERAL_KS" \
+            -storepass ci_temp_pass \
+            -alias upload \
+            -keypass ci_temp_pass \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 30 \
+            -dname "CN=CI Build,O=JarvisAir,C=US"
+
+          KEYSTORE_PATH="$EPHEMERAL_KS" \
+          STORE_PASSWORD="ci_temp_pass" \
+          KEY_PASSWORD="ci_temp_pass" \
+            gradle :app:assembleRelease --stacktrace
+
+          RELEASE_DIR="app/build/outputs/apk/release"
+          UNSIGNED_APK="${RELEASE_DIR}/app-release-unsigned.apk"
+          cp "${RELEASE_DIR}/app-release.apk" "$UNSIGNED_APK"
+          zip -d "$UNSIGNED_APK" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/*.EC" "META-INF/MANIFEST.MF" || true
+          rm -f "$EPHEMERAL_KS"
+          ls -lh app/build/outputs/apk/debug/app-debug.apk "$UNSIGNED_APK"
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-air-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Upload Unsigned Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-air-release-unsigned-apk
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 30
+
+      - name: Upload Unit Test Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          retention-days: 14

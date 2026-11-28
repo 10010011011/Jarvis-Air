@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis Air",
+  "description": "Hands-free air-gesture mouse, system controller, and voice app launcher powered by CameraX and MediaPipe HandLandmarker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

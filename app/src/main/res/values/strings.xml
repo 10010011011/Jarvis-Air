@@ -1,0 +1,72 @@
+<resources>
+    <string name="app_name">Jarvis Air</string>
+    <string name="app_tagline">Zero-Bloat Air Gesture Mouse &amp; Voice Controller</string>
+    <string name="accessibility_service_label">Jarvis Air Gesture Controller</string>
+    <string name="accessibility_service_description">Executes hands-free air mouse taps, drags, scrolls, system navigation, screenshots, and voice clear-background macros, and renders the lightweight HUD cursor ring.</string>
+
+    <string name="notification_channel_name">Jarvis Air Tracking</string>
+    <string name="notification_channel_description">Displays active status and quick Pause/Stop controls while front-camera hand tracking is running.</string>
+    <string name="notification_title_active">Jarvis Air Active</string>
+    <string name="notification_title_paused">Jarvis Air Paused (Clutch)</string>
+    <string name="notification_title_voice">Jarvis Air Listening…</string>
+    <string name="notification_text_active">Front-camera air mouse running. Hold open palm 1.5s to pause.</string>
+    <string name="notification_text_paused">Gesture tracking paused. Hold open palm 1.5s or tap Resume.</string>
+    <string name="notification_text_voice">Say \"Jarvis\", \"Open [App]\", or \"Clear background\".</string>
+    <string name="notification_action_pause">Pause</string>
+    <string name="notification_action_resume">Resume</string>
+    <string name="notification_action_stop">Stop</string>
+
+    <string name="nav_control">Control</string>
+    <string name="nav_aliases">Voice Aliases</string>
+    <string name="nav_tuning">Tuning</string>
+
+    <string name="status_engine_online">ENGINE ONLINE</string>
+    <string name="status_engine_paused">CLUTCH PAUSED</string>
+    <string name="status_engine_standby">STANDBY</string>
+    <string name="action_engage_tracking">Engage Air Tracking</string>
+    <string name="action_stop_tracking">Disengage Tracking</string>
+    <string name="action_pause_clutch">Pause Clutch</string>
+    <string name="action_resume_clutch">Resume Tracking</string>
+    <string name="action_download_model">Download Hand Model</string>
+
+    <string name="section_permissions">System Readiness</string>
+    <string name="section_gestures">12-Gesture Command Map</string>
+    <string name="section_voice_commands">Voice Triggers (Shaka Hold)</string>
+
+    <string name="perm_camera_title">Front Camera</string>
+    <string name="perm_camera_desc">Tracks 21 hand landmarks at 30+ FPS with zero frame lag.</string>
+    <string name="perm_accessibility_title">Accessibility Control &amp; HUD</string>
+    <string name="perm_accessibility_desc">Dispatches taps, drags, scrolls, back/home/screenshot, and draws the cursor ring.</string>
+    <string name="perm_mic_title">Microphone (Voice Commands)</string>
+    <string name="perm_mic_desc">Listens when triggered by Shaka gesture for Jarvis, Open App, and Clear Background.</string>
+    <string name="perm_overlay_title">Overlay Readiness</string>
+    <string name="perm_overlay_desc">HUD renders natively via Accessibility Overlay; grant Draw Over Apps as fallback if needed.</string>
+    <string name="perm_notification_title">Status Notification</string>
+    <string name="perm_notification_desc">Shows running indicator with instant Pause and Stop controls.</string>
+    <string name="perm_model_title">MediaPipe Hand Model</string>
+    <string name="perm_model_desc">On-device float16 hand_landmarker.task (~7.8 MB) for instant offline tracking.</string>
+
+    <string name="btn_grant">Grant</string>
+    <string name="btn_enable">Enable</string>
+    <string name="btn_ready">Ready</string>
+    <string name="btn_fetch">Fetch</string>
+
+    <string name="aliases_title">Custom App Voice Names</string>
+    <string name="aliases_subtitle">Assign nicknames so saying \"Open browser\" or even \"Open brouser\" launches Google Chrome.</string>
+    <string name="aliases_search_hint">Search installed apps…</string>
+    <string name="aliases_tester_label">Live Fuzzy Voice Matcher Test</string>
+    <string name="aliases_tester_hint">Try typing: open brouser</string>
+    <string name="aliases_dialog_title">Voice Aliases for %1$s</string>
+    <string name="aliases_dialog_hint">Comma-separated names (e.g. browser, web, internet)</string>
+    <string name="aliases_save">Save Aliases</string>
+    <string name="aliases_clear">Clear</string>
+    <string name="aliases_cancel">Cancel</string>
+    <string name="aliases_empty">No matching installed apps found.</string>
+
+    <string name="tuning_title">Precision &amp; Ergonomics</string>
+    <string name="tuning_subtitle">Changes apply live to the tracking engine without restarting.</string>
+    <string name="tuning_reset">Reset Defaults</string>
+    <string name="cd_app_emblem">Jarvis Air HUD emblem</string>
+    <string name="cd_search_clear">Clear search</string>
+    <string name="cd_edit_alias">Edit voice aliases</string>
+</resources>
