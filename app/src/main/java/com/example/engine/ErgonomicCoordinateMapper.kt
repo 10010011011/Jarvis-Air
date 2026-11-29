@@ -11,12 +11,8 @@ class ErgonomicCoordinateMapper(
     var insetY: Float = 0.20f,
     var mirrorX: Boolean = true,
 ) {
-    fun mapToScreen(
-        normalizedX: Float,
-        normalizedY: Float,
-        screenWidthPx: Int,
-        screenHeightPx: Int,
-    ): Pair<Float, Float> {
+    /** Resolution-independent mapping: returns the cursor position as fractions of the screen (0..1). */
+    fun mapToNormalized(normalizedX: Float, normalizedY: Float): Pair<Float, Float> {
         val effectiveX = if (mirrorX) 1f - normalizedX else normalizedX
         val clampedInsetX = insetX.coerceIn(0.02f, 0.38f)
         val clampedInsetY = insetY.coerceIn(0.02f, 0.38f)
@@ -26,9 +22,16 @@ class ErgonomicCoordinateMapper(
 
         val remappedX = ((effectiveX - clampedInsetX) / spanX).coerceIn(0f, 1f)
         val remappedY = ((normalizedY - clampedInsetY) / spanY).coerceIn(0f, 1f)
+        return remappedX to remappedY
+    }
 
-        val pxX = remappedX * screenWidthPx.coerceAtLeast(1).toFloat()
-        val pxY = remappedY * screenHeightPx.coerceAtLeast(1).toFloat()
-        return pxX to pxY
+    fun mapToScreen(
+        normalizedX: Float,
+        normalizedY: Float,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+    ): Pair<Float, Float> {
+        val (nx, ny) = mapToNormalized(normalizedX, normalizedY)
+        return nx * screenWidthPx.coerceAtLeast(1).toFloat() to ny * screenHeightPx.coerceAtLeast(1).toFloat()
     }
 }
