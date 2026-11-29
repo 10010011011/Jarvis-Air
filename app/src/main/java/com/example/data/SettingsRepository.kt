@@ -31,8 +31,16 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val INNER_BOX_INSET_X = floatPreferencesKey("inner_box_inset_x")
         val INNER_BOX_INSET_Y = floatPreferencesKey("inner_box_inset_y")
-        val ONE_EURO_MIN_CUTOFF = floatPreferencesKey("one_euro_min_cutoff")
-        val ONE_EURO_BETA = floatPreferencesKey("one_euro_beta")
+
+        // v2: the One Euro filter now works in screen-normalised units, so old pixel-space values
+        // (beta 0.55) are meaningless. New keys make everyone start from the corrected defaults.
+        val ONE_EURO_MIN_CUTOFF = floatPreferencesKey("one_euro_min_cutoff_v2")
+        val ONE_EURO_BETA = floatPreferencesKey("one_euro_beta_v2")
+        val STICKY_RADIUS_DP = floatPreferencesKey("sticky_radius_dp")
+        val CLOSE_RANGE_PADDING = floatPreferencesKey("close_range_padding")
+        val BATTERY_SAVER = booleanPreferencesKey("battery_saver")
+        val DWELL_CLICK_MS = longPreferencesKey("dwell_click_ms")
+
         val PINCH_LONG_PRESS_MS = longPreferencesKey("pinch_long_press_ms")
         val OK_HOLD_MS = longPreferencesKey("ok_hold_ms")
         val SHAKA_HOLD_MS = longPreferencesKey("shaka_hold_ms")
@@ -43,22 +51,31 @@ class SettingsRepository(private val context: Context) {
         val VOICE_ALIASES_JSON = stringPreferencesKey("voice_aliases_json")
     }
 
-    val settingsFlow: Flow<TrackingSettings> = context.jarvisDataStore.data.map { prefs ->
+    private fun readSettings(prefs: Preferences): TrackingSettings {
+        val d = TrackingSettings()
         val disabledNames = prefs[Keys.DISABLED_GESTURES].orEmpty()
         val enabled = GestureType.entries.filterTo(mutableSetOf()) { it.name !in disabledNames }
-        TrackingSettings(
-            innerBoxInsetX = (prefs[Keys.INNER_BOX_INSET_X] ?: 0.22f).coerceIn(0.05f, 0.35f),
-            innerBoxInsetY = (prefs[Keys.INNER_BOX_INSET_Y] ?: 0.20f).coerceIn(0.05f, 0.35f),
-            oneEuroMinCutoff = (prefs[Keys.ONE_EURO_MIN_CUTOFF] ?: 1.25f).coerceIn(0.4f, 4.0f),
-            oneEuroBeta = (prefs[Keys.ONE_EURO_BETA] ?: 0.55f).coerceIn(0.05f, 2.0f),
-            pinchLongPressMs = (prefs[Keys.PINCH_LONG_PRESS_MS] ?: 450L).coerceIn(280L, 900L),
-            okHoldMs = (prefs[Keys.OK_HOLD_MS] ?: 500L).coerceIn(250L, 1200L),
-            shakaHoldMs = (prefs[Keys.SHAKA_HOLD_MS] ?: 300L).coerceIn(180L, 900L),
-            clutchHoldMs = (prefs[Keys.CLUTCH_HOLD_MS] ?: 1500L).coerceIn(800L, 2500L),
-            gestureCooldownMs = (prefs[Keys.GESTURE_COOLDOWN_MS] ?: 550L).coerceIn(250L, 1200L),
-            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+        return TrackingSettings(
+            innerBoxInsetX = (prefs[Keys.INNER_BOX_INSET_X] ?: d.innerBoxInsetX).coerceIn(0.05f, 0.35f),
+            innerBoxInsetY = (prefs[Keys.INNER_BOX_INSET_Y] ?: d.innerBoxInsetY).coerceIn(0.05f, 0.35f),
+            oneEuroMinCutoff = (prefs[Keys.ONE_EURO_MIN_CUTOFF] ?: d.oneEuroMinCutoff).coerceIn(0.3f, 3.0f),
+            oneEuroBeta = (prefs[Keys.ONE_EURO_BETA] ?: d.oneEuroBeta).coerceIn(2f, 40f),
+            stickyRadiusDp = (prefs[Keys.STICKY_RADIUS_DP] ?: d.stickyRadiusDp).coerceIn(0f, 16f),
+            closeRangePadding = (prefs[Keys.CLOSE_RANGE_PADDING] ?: d.closeRangePadding).coerceIn(0f, 0.45f),
+            batterySaver = prefs[Keys.BATTERY_SAVER] ?: d.batterySaver,
+            dwellClickMs = (prefs[Keys.DWELL_CLICK_MS] ?: d.dwellClickMs).let { if (it <= 0L) 0L else it.coerceIn(500L, 2500L) },
+            pinchLongPressMs = (prefs[Keys.PINCH_LONG_PRESS_MS] ?: d.pinchLongPressMs).coerceIn(280L, 900L),
+            okHoldMs = (prefs[Keys.OK_HOLD_MS] ?: d.okHoldMs).coerceIn(250L, 1200L),
+            shakaHoldMs = (prefs[Keys.SHAKA_HOLD_MS] ?: d.shakaHoldMs).coerceIn(180L, 900L),
+            clutchHoldMs = (prefs[Keys.CLUTCH_HOLD_MS] ?: d.clutchHoldMs).coerceIn(800L, 2500L),
+            gestureCooldownMs = (prefs[Keys.GESTURE_COOLDOWN_MS] ?: d.gestureCooldownMs).coerceIn(250L, 1200L),
+            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: d.hapticsEnabled,
             enabledGestures = enabled,
         )
+    }
+
+    val settingsFlow: Flow<TrackingSettings> = context.jarvisDataStore.data.map { prefs ->
+        readSettings(prefs)
     }
 
     val customAliasesFlow: Flow<Map<String, List<String>>> = context.jarvisDataStore.data.map { prefs ->
@@ -67,25 +84,15 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateSettings(transform: (TrackingSettings) -> TrackingSettings) {
         context.jarvisDataStore.edit { prefs ->
-            val currentDisabled = prefs[Keys.DISABLED_GESTURES].orEmpty()
-            val current = TrackingSettings(
-                innerBoxInsetX = prefs[Keys.INNER_BOX_INSET_X] ?: 0.22f,
-                innerBoxInsetY = prefs[Keys.INNER_BOX_INSET_Y] ?: 0.20f,
-                oneEuroMinCutoff = prefs[Keys.ONE_EURO_MIN_CUTOFF] ?: 1.25f,
-                oneEuroBeta = prefs[Keys.ONE_EURO_BETA] ?: 0.55f,
-                pinchLongPressMs = prefs[Keys.PINCH_LONG_PRESS_MS] ?: 450L,
-                okHoldMs = prefs[Keys.OK_HOLD_MS] ?: 500L,
-                shakaHoldMs = prefs[Keys.SHAKA_HOLD_MS] ?: 300L,
-                clutchHoldMs = prefs[Keys.CLUTCH_HOLD_MS] ?: 1500L,
-                gestureCooldownMs = prefs[Keys.GESTURE_COOLDOWN_MS] ?: 550L,
-                hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
-                enabledGestures = GestureType.entries.filterTo(mutableSetOf()) { it.name !in currentDisabled },
-            )
-            val updated = transform(current)
+            val updated = transform(readSettings(prefs))
             prefs[Keys.INNER_BOX_INSET_X] = updated.innerBoxInsetX
             prefs[Keys.INNER_BOX_INSET_Y] = updated.innerBoxInsetY
             prefs[Keys.ONE_EURO_MIN_CUTOFF] = updated.oneEuroMinCutoff
             prefs[Keys.ONE_EURO_BETA] = updated.oneEuroBeta
+            prefs[Keys.STICKY_RADIUS_DP] = updated.stickyRadiusDp
+            prefs[Keys.CLOSE_RANGE_PADDING] = updated.closeRangePadding
+            prefs[Keys.BATTERY_SAVER] = updated.batterySaver
+            prefs[Keys.DWELL_CLICK_MS] = updated.dwellClickMs
             prefs[Keys.PINCH_LONG_PRESS_MS] = updated.pinchLongPressMs
             prefs[Keys.OK_HOLD_MS] = updated.okHoldMs
             prefs[Keys.SHAKA_HOLD_MS] = updated.shakaHoldMs

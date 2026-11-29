@@ -22,6 +22,12 @@ interface AccessibilityActionExecutor {
     fun performHome()
     fun performBack()
     fun performSwitchRecentApp(direction: Int)
+
+    /**
+     * Open Palm flick up. Opens the app switcher; when the switcher is already showing it closes
+     * only the centered app card (all other background apps stay alive).
+     */
+    fun performAppSwitcherFlick()
     fun performScreenshot()
     fun adjustMediaVolume(direction: Int)
     fun runClearBackgroundMacro()
