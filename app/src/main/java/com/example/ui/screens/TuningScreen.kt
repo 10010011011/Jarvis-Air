@@ -41,6 +41,7 @@ import com.example.ui.theme.CarbonOutline
 import com.example.ui.theme.HudCyan
 import com.example.ui.theme.SignalEmerald
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 @Composable
@@ -115,21 +116,75 @@ fun TuningScreen(
                 }
             }
 
+            item(key = "stability") {
+                TuningCard(title = "STABILITY (ANTI-SHAKE)") {
+                    Text(
+                        text = "Stability Radius is a soft leash: the cursor stays perfectly still until " +
+                            "your hand moves further than the radius, then glides along. It removes shake " +
+                            "without snapping to a grid, so precision is kept.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LabeledSlider(
+                        label = "Stability Radius",
+                        valueLabel = if (settings.stickyRadiusDp < 0.5f) {
+                            "Off"
+                        } else {
+                            String.format(Locale.US, "%.0f dp", settings.stickyRadiusDp)
+                        },
+                        value = settings.stickyRadiusDp,
+                        valueRange = 0f..16f,
+                        onValueChange = { v -> onUpdateSettings { it.copy(stickyRadiusDp = v) } },
+                    )
+                }
+            }
+
             item(key = "one_euro") {
                 TuningCard(title = "ONE EURO FILTER SMOOTHING") {
                     LabeledSlider(
                         label = "Jitter Damping (Min Cutoff)",
                         valueLabel = String.format(Locale.US, "%.2f Hz", settings.oneEuroMinCutoff),
                         value = settings.oneEuroMinCutoff,
-                        valueRange = 0.5f..3.0f,
+                        valueRange = 0.3f..3.0f,
                         onValueChange = { v -> onUpdateSettings { it.copy(oneEuroMinCutoff = v) } },
                     )
                     LabeledSlider(
                         label = "Fast-Flick Responsiveness (Beta)",
-                        valueLabel = String.format(Locale.US, "%.2f", settings.oneEuroBeta),
+                        valueLabel = String.format(Locale.US, "%.0f", settings.oneEuroBeta),
                         value = settings.oneEuroBeta,
-                        valueRange = 0.10f..1.50f,
+                        valueRange = 2f..40f,
                         onValueChange = { v -> onUpdateSettings { it.copy(oneEuroBeta = v) } },
+                    )
+                }
+            }
+
+            item(key = "range_and_click") {
+                TuningCard(title = "DETECTION RANGE & CLICKING") {
+                    LabeledSlider(
+                        label = "Close-Range Detection (hand near screen)",
+                        valueLabel = if (settings.closeRangePadding < 0.02f) {
+                            "Off"
+                        } else {
+                            "${(settings.closeRangePadding * 100).roundToInt()}%"
+                        },
+                        value = settings.closeRangePadding,
+                        valueRange = 0f..0.45f,
+                        onValueChange = { v -> onUpdateSettings { it.copy(closeRangePadding = v) } },
+                    )
+                    LabeledSlider(
+                        label = "Dwell Click (hold pointing still to click)",
+                        valueLabel = if (settings.dwellClickMs <= 0L) {
+                            "Off"
+                        } else {
+                            String.format(Locale.US, "%.1f s", settings.dwellClickMs / 1000f)
+                        },
+                        value = settings.dwellClickMs.toFloat(),
+                        valueRange = 0f..2500f,
+                        onValueChange = { v ->
+                            onUpdateSettings {
+                                it.copy(dwellClickMs = if (v < 400f) 0L else v.roundToLong().coerceAtLeast(500L))
+                            }
+                        },
                     )
                 }
             }
@@ -184,41 +239,24 @@ fun TuningScreen(
                 }
             }
 
+            item(key = "battery") {
+                SwitchCard(
+                    title = "Battery Saver",
+                    subtitle = "Scans slowly while no hand is visible and turns the camera off with the screen",
+                    checked = settings.batterySaver,
+                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(batterySaver = enabled) } },
+                    tag = "battery_saver_switch",
+                )
+            }
+
             item(key = "haptics") {
-                Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Tactile Haptic Pulses",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "Subtle vibration confirmation when gestures commit",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = settings.hapticsEnabled,
-                            onCheckedChange = { enabled ->
-                                onUpdateSettings { it.copy(hapticsEnabled = enabled) }
-                            },
-                            modifier = Modifier.testTag("haptics_switch"),
-                        )
-                    }
-                }
+                SwitchCard(
+                    title = "Tactile Haptic Pulses",
+                    subtitle = "Subtle vibration confirmation when gestures commit",
+                    checked = settings.hapticsEnabled,
+                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(hapticsEnabled = enabled) } },
+                    tag = "haptics_switch",
+                )
             }
 
             item(key = "gesture_toggles_header") {
@@ -269,6 +307,48 @@ fun TuningScreen(
             item(key = "bottom_pad") {
                 Spacer(modifier = Modifier.height(16.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun SwitchCard(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    tag: String,
+) {
+    Card(
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                modifier = Modifier.testTag(tag),
+            )
         }
     }
 }
