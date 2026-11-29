@@ -7,22 +7,38 @@ enum class GestureType(
     val isExtraPractical: Boolean = false,
 ) {
     INDEX_POINT("Air Mouse", "Index Finger Point", "Move HUD cursor (landmark 8)"),
-    QUICK_PINCH("Tap / Click", "Quick Pinch (Thumb + Index)", "Left click at stabilized anchor"),
+    QUICK_PINCH(
+        "Tap / Click",
+        "Quick Pinch (Thumb + Index)",
+        "Open your fingers, then snap thumb + index together to click where you aimed",
+    ),
     PINCH_LONG_PRESS(
         "Long Press",
         "Pinch & Hold (0.45s)",
         "Context menu & text selection",
         isExtraPractical = true,
     ),
-    CLOSED_FIST_DRAG("Drag & Drop", "Closed Fist (Hold & Move)", "Grab item; open hand to drop"),
-    TWO_FINGER_SCROLL("Scroll & Swipe", "Two Fingers Up + Move", "Scroll up/down & swipe pages left/right"),
+    CLOSED_FIST_DRAG(
+        "Drag & Drop",
+        "Open Hand, then Tight Fist (Hold & Move)",
+        "Grab item; open hand to drop. A loose or resting fist never grabs",
+    ),
+    TWO_FINGER_SCROLL(
+        "Swipe & Scroll",
+        "Two Fingers Up = Swipe, Two Fingers Down = Scroll",
+        "Fingers up: flick left/right to swipe pages. Fingers down: move hand up/down to scroll",
+    ),
     THREE_FINGER_VOLUME("Volume Control", "Three Fingers + Slide Up/Down", "Adjust media volume with system UI"),
     PALM_PUSH_HOME("Minimize (Home)", "Open Palm + Quick Down Push", "Return immediately to Home screen"),
-    PALM_SWIPE_RECENTS("Switch Apps", "Open Palm + Quick Swipe L/R", "Switch between recent apps"),
+    PALM_SWIPE_RECENTS(
+        "App Switcher",
+        "Open Palm + Flick Left / Right / Up",
+        "Flick left/right switches apps. Flick up opens the app switcher; flick up again inside it closes only the centered app",
+    ),
     THUMB_FLICK_BACK(
         "System Back",
-        "Thumb Flick Left",
-        "Navigate back one screen",
+        "Thumb + Middle Fingertip Touch",
+        "Touch thumb to middle fingertip with index, ring and pinky up (a thumb flick left also works)",
         isExtraPractical = true,
     ),
     OK_SCREENSHOT("Screenshot", "OK Sign (Hold 0.5s)", "Capture device screenshot"),
@@ -54,11 +70,22 @@ data class HudCursorState(
     val isVisible: Boolean = false,
 )
 
+/**
+ * Runtime tuning knobs.
+ *
+ * Units note: the One Euro filter now runs on cursor coordinates normalised to the screen (0..1), so
+ * [oneEuroBeta] is in "screens per second" units. The old pixel-space defaults (beta 0.55) made the
+ * filter a near no-op, which is why the cursor shook.
+ */
 data class TrackingSettings(
     val innerBoxInsetX: Float = 0.22f,
     val innerBoxInsetY: Float = 0.20f,
-    val oneEuroMinCutoff: Float = 1.25f,
-    val oneEuroBeta: Float = 0.55f,
+    val oneEuroMinCutoff: Float = 0.9f,
+    val oneEuroBeta: Float = 12f,
+    val stickyRadiusDp: Float = 6f,
+    val closeRangePadding: Float = 0.25f,
+    val batterySaver: Boolean = true,
+    val dwellClickMs: Long = 0L,
     val pinchLongPressMs: Long = 450L,
     val okHoldMs: Long = 500L,
     val shakaHoldMs: Long = 300L,
