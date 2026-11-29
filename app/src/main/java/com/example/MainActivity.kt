@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.PanTool
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -52,6 +53,7 @@ import com.example.ui.PermissionHelper
 import com.example.ui.screens.AliasesScreen
 import com.example.ui.screens.ControlScreen
 import com.example.ui.screens.TuningScreen
+import com.example.ui.screens.TutorialScreen
 import com.example.ui.theme.HudCyan
 import com.example.ui.theme.JarvisAirTheme
 
@@ -63,6 +65,7 @@ private enum class ConsoleTab(
     CONTROL(R.string.nav_control, Icons.Outlined.PanTool, "tab_control"),
     ALIASES(R.string.nav_aliases, Icons.Filled.RecordVoiceOver, "tab_aliases"),
     TUNING(R.string.nav_tuning, Icons.Filled.Tune, "tab_tuning"),
+    TUTORIAL(R.string.nav_tutorial, Icons.Outlined.School, "tab_tutorial"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -240,6 +243,10 @@ private fun JarvisConsoleApp(viewModel: JarvisViewModel) {
                             onResetDefaults = viewModel::resetSettingsToDefault,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+
+                    ConsoleTab.TUTORIAL -> {
+                        TutorialScreen(modifier = Modifier.weight(1f))
                     }
                 }
             }

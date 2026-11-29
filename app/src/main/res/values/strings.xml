@@ -19,6 +19,7 @@
     <string name="nav_control">Control</string>
     <string name="nav_aliases">Voice Aliases</string>
     <string name="nav_tuning">Tuning</string>
+    <string name="nav_tutorial">Tutorial</string>
 
     <string name="status_engine_online">ENGINE ONLINE</string>
     <string name="status_engine_paused">CLUTCH PAUSED</string>
