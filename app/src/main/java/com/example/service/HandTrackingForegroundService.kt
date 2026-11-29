@@ -6,12 +6,19 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -33,10 +40,12 @@ import com.example.R
 import com.example.data.HandModelManager
 import com.example.data.SettingsRepository
 import com.example.data.TrackingStateBus
+import com.example.engine.ClassifierOutput
 import com.example.engine.GestureEvent
 import com.example.engine.HandGestureClassifier
 import com.example.model.CursorMode
 import com.example.model.LandmarkPoint
+import com.example.model.TrackingSettings
 import com.example.voice.VoiceCommandController
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
@@ -56,10 +65,22 @@ import java.nio.channels.FileChannel
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.hypot
 
 /**
  * Foreground service hosting the front-camera CameraX pipeline and MediaPipe HandLandmarker
  * in LIVE_STREAM mode (automatically dropping stale frames with zero lag buildup).
+ *
+ * Battery / range / robustness features:
+ *  - Adaptive analysis rate: full speed while a hand is present, ~7 fps when searching, ~3 fps when idle
+ *    for a long time, and the camera is fully unbound while the screen is off.
+ *  - Reused bitmaps (no per-frame allocation / GC churn) and a single draw for rotate + scale.
+ *  - Close-range detection: when no hand is found the frame is alternately shown at normal and reduced
+ *    scale (padded with black) so a hand held very close to the screen still fits the palm detector.
+ *    Once tracking, the scale is locked (with hysteresis) so the tracker keeps a consistent view.
+ *  - Lower MediaPipe presence / tracking thresholds so the tracker stops re-running palm detection (the
+ *    "detection drops mid-way" problem) and a watchdog that un-sticks the pipeline if a result is lost.
+ *  - Metric 3D world landmarks are forwarded so poses are recognised from front, back and side views.
  */
 class HandTrackingForegroundService : Service(), LifecycleOwner {
 
@@ -75,13 +96,42 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
     private var cameraExecutor: ExecutorService? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private var handLandmarker: HandLandmarker? = null
+    private var isCameraBound: Boolean = false
 
     private val isProcessingFrame = AtomicBoolean(false)
     private val isVoiceListening = AtomicBoolean(false)
     private var isPausedManually: Boolean = false
 
-    // Reused rotation matrix & bitmap pool to avoid GC spikes at 30+ FPS
-    private val rotationMatrix = Matrix()
+    @Volatile
+    private var settingsSnapshot: TrackingSettings = TrackingSettings()
+
+    // Frame scheduling & close-range scaling
+    @Volatile
+    private var lastAnalyzedMs: Long = 0L
+
+    @Volatile
+    private var lastHandSeenMs: Long = 0L
+
+    @Volatile
+    private var detectionScale: Float = 1f
+
+    @Volatile
+    private var inFlightScale: Float = 1f
+
+    @Volatile
+    private var inFlightAspect: Float = 0.75f
+    private var searchFlip: Boolean = false
+
+    // Reusable frame buffers (no per-frame allocations)
+    private var rawBitmap: Bitmap? = null
+    private var frameBitmap: Bitmap? = null
+    private var frameCanvas: Canvas? = null
+    private val frameMatrix = Matrix()
+    private val framePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val srcRect = Rect()
+    private val dstRect = RectF()
+
+    private var screenReceiver: BroadcastReceiver? = null
     private var fpsCounter = 0
     private var fpsWindowStartMs = 0L
 
@@ -100,6 +150,7 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
             },
         )
         createNotificationChannel()
+        registerScreenReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -140,6 +191,7 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        unregisterScreenReceiver()
         stopCameraAndLandmarker()
         voiceController.stopAndRelease()
         TrackingStateBus.hideHud()
@@ -176,9 +228,62 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Screen on/off: the camera must never run while the screen is off
+    // ---------------------------------------------------------------------------------------------
+
+    private fun registerScreenReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> suspendCamera()
+                    Intent.ACTION_SCREEN_ON -> resumeCamera()
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        screenReceiver = receiver
+    }
+
+    private fun unregisterScreenReceiver() {
+        screenReceiver?.let { runCatching { unregisterReceiver(it) } }
+        screenReceiver = null
+    }
+
+    private fun suspendCamera() {
+        if (!isCameraBound) return
+        runCatching { cameraProvider?.unbindAll() }
+        isCameraBound = false
+        isProcessingFrame.set(false)
+        classifier.resetTracking()
+        TrackingStateBus.hideHud()
+        TrackingStateBus.updateRuntime {
+            it.copy(fps = 0, activeGestureLabel = "Screen off - camera idle")
+        }
+    }
+
+    private fun resumeCamera() {
+        if (isCameraBound || handLandmarker == null || cameraProvider == null) return
+        lastHandSeenMs = SystemClock.elapsedRealtime()
+        runCatching { bindCameraUseCases() }.onFailure { err ->
+            TrackingStateBus.updateRuntime {
+                it.copy(statusError = "Camera resume failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Engine start-up
+    // ---------------------------------------------------------------------------------------------
+
     private fun startEngine() {
         serviceScope.launch {
             settingsRepository.settingsFlow.collectLatest { settings ->
+                settingsSnapshot = settings
                 classifier.applySettings(settings)
             }
         }
@@ -244,13 +349,15 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
                     baseBuilder.setModelAssetBuffer(buffer)
                 }
             }
+            // MediaPipe re-runs the (expensive, drop-prone) palm detector whenever presence / tracking
+            // confidence falls below these values, so keeping them modest makes tracking far stickier.
             val options = HandLandmarker.HandLandmarkerOptions.builder()
                 .setBaseOptions(baseBuilder.build())
                 .setRunningMode(RunningMode.LIVE_STREAM)
                 .setNumHands(1)
-                .setMinHandDetectionConfidence(0.62f)
-                .setMinHandPresenceConfidence(0.60f)
-                .setMinTrackingConfidence(0.58f)
+                .setMinHandDetectionConfidence(0.5f)
+                .setMinHandPresenceConfidence(0.45f)
+                .setMinTrackingConfidence(0.45f)
                 .setResultListener { result, _ -> onLandmarkerResult(result) }
                 .setErrorListener { error ->
                     TrackingStateBus.updateRuntime {
@@ -270,36 +377,9 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
         providerFuture.addListener(
             {
                 runCatching {
-                    val provider = providerFuture.get()
-                    cameraProvider = provider
-
-                    val resolutionSelector = ResolutionSelector.Builder()
-                        .setResolutionStrategy(
-                            ResolutionStrategy(
-                                Size(480, 360),
-                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                            ),
-                        )
-                        .build()
-
-                    val analysis = ImageAnalysis.Builder()
-                        .setResolutionSelector(resolutionSelector)
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                        .build()
-
-                    analysis.setAnalyzer(executor) { imageProxy ->
-                        analyzeCameraFrame(imageProxy)
-                    }
-
-                    val selector = if (provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_BACK_CAMERA
-                    }
-
-                    provider.unbindAll()
-                    provider.bindToLifecycle(this, selector, analysis)
+                    cameraProvider = providerFuture.get()
+                    lastHandSeenMs = SystemClock.elapsedRealtime()
+                    bindCameraUseCases()
                     TrackingStateBus.updateRuntime {
                         it.copy(
                             isTrackingActive = true,
@@ -320,41 +400,79 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
         )
     }
 
-    private fun analyzeCameraFrame(imageProxy: ImageProxy) {
-        val landmarker = handLandmarker
-        if (landmarker == null || !isProcessingFrame.compareAndSet(false, true)) {
-            imageProxy.close()
-            return
-        }
-        try {
-            val rawBitmap = Bitmap.createBitmap(
-                imageProxy.width,
-                imageProxy.height,
-                Bitmap.Config.ARGB_8888,
+    private fun bindCameraUseCases() {
+        val provider = cameraProvider ?: return
+        val executor = cameraExecutor ?: return
+
+        val resolutionSelector = ResolutionSelector.Builder()
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    Size(480, 360),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                ),
             )
-            imageProxy.planes[0].buffer.rewind()
-            rawBitmap.copyPixelsFromBuffer(imageProxy.planes[0].buffer)
+            .build()
 
-            val rotation = imageProxy.imageInfo.rotationDegrees
-            val uprightBitmap = if (rotation != 0) {
-                rotationMatrix.reset()
-                rotationMatrix.postRotate(rotation.toFloat())
-                val rotated = Bitmap.createBitmap(
-                    rawBitmap,
-                    0,
-                    0,
-                    rawBitmap.width,
-                    rawBitmap.height,
-                    rotationMatrix,
-                    false,
-                )
-                rawBitmap.recycle()
-                rotated
-            } else {
-                rawBitmap
+        val analysis = ImageAnalysis.Builder()
+            .setResolutionSelector(resolutionSelector)
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+            .build()
+
+        analysis.setAnalyzer(executor) { imageProxy ->
+            analyzeCameraFrame(imageProxy)
+        }
+
+        val selector = if (provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
+
+        provider.unbindAll()
+        provider.bindToLifecycle(this, selector, analysis)
+        isCameraBound = true
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Frame pipeline
+    // ---------------------------------------------------------------------------------------------
+
+    /** Minimum time between analysed frames. 0 = every camera frame. */
+    private fun currentFrameIntervalMs(nowMs: Long): Long {
+        if (!settingsSnapshot.batterySaver) return 0L
+        val sinceHand = nowMs - lastHandSeenMs
+        val paused = TrackingStateBus.runtimeState.value.isPausedByClutch
+        return when {
+            sinceHand < HAND_ACTIVE_WINDOW_MS -> if (paused) PAUSED_INTERVAL_MS else 0L
+            sinceHand < DEEP_IDLE_AFTER_MS -> SEARCH_INTERVAL_MS
+            else -> DEEP_IDLE_INTERVAL_MS
+        }
+    }
+
+    private fun analyzeCameraFrame(imageProxy: ImageProxy) {
+        try {
+            val landmarker = handLandmarker ?: return
+            val nowMs = SystemClock.elapsedRealtime()
+
+            // Watchdog: if a result was ever lost, do not stay blocked forever
+            if (isProcessingFrame.get() && nowMs - lastAnalyzedMs > RESULT_WATCHDOG_MS) {
+                isProcessingFrame.set(false)
             }
+            if (nowMs - lastAnalyzedMs < currentFrameIntervalMs(nowMs)) return
+            if (!isProcessingFrame.compareAndSet(false, true)) return
 
-            val mpImage = BitmapImageBuilder(uprightBitmap).build()
+            lastAnalyzedMs = nowMs
+            val scale = detectionScale
+            val frame = prepareFrame(imageProxy, scale)
+            if (frame == null) {
+                isProcessingFrame.set(false)
+                return
+            }
+            inFlightScale = scale
+            inFlightAspect = frame.width.toFloat() / frame.height.toFloat()
+
+            val mpImage = BitmapImageBuilder(frame).build()
             landmarker.detectAsync(mpImage, SystemClock.uptimeMillis())
         } catch (_: Throwable) {
             isProcessingFrame.set(false)
@@ -363,7 +481,91 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
         }
     }
 
+    /**
+     * Copies the camera frame into a reused bitmap, rotated upright and optionally shrunk into the middle
+     * of the frame ([scale] < 1) so that a very close hand fits the detector's expected size range.
+     */
+    private fun prepareFrame(imageProxy: ImageProxy, scale: Float): Bitmap? {
+        val plane = imageProxy.planes[0]
+        if (plane.pixelStride != 4) return null
+        val srcW = imageProxy.width
+        val srcH = imageProxy.height
+        val bmpW = plane.rowStride / 4
+        if (bmpW < srcW) return null
+
+        var raw = rawBitmap
+        if (raw == null || raw.width != bmpW || raw.height != srcH) {
+            raw?.recycle()
+            raw = Bitmap.createBitmap(bmpW, srcH, Bitmap.Config.ARGB_8888)
+            rawBitmap = raw
+        }
+        val buffer = plane.buffer
+        buffer.rewind()
+        raw.copyPixelsFromBuffer(buffer)
+
+        val rotation = imageProxy.imageInfo.rotationDegrees
+        val swap = rotation == 90 || rotation == 270
+        val outW = if (swap) srcH else srcW
+        val outH = if (swap) srcW else srcH
+
+        var frame = frameBitmap
+        var canvas = frameCanvas
+        if (frame == null || canvas == null || frame.width != outW || frame.height != outH) {
+            frame?.recycle()
+            frame = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            canvas = Canvas(frame)
+            frameBitmap = frame
+            frameCanvas = canvas
+        }
+
+        if (scale < 0.999f) canvas.drawColor(Color.BLACK)
+        frameMatrix.reset()
+        frameMatrix.postTranslate(-srcW / 2f, -srcH / 2f)
+        frameMatrix.postRotate(rotation.toFloat())
+        frameMatrix.postScale(scale, scale)
+        frameMatrix.postTranslate(outW / 2f, outH / 2f)
+        srcRect.set(0, 0, srcW, srcH)
+        dstRect.set(0f, 0f, srcW.toFloat(), srcH.toFloat())
+        canvas.save()
+        canvas.concat(frameMatrix)
+        canvas.drawBitmap(raw, srcRect, dstRect, framePaint)
+        canvas.restore()
+        return frame
+    }
+
+    private fun remapToOriginalFrame(value: Float, scale: Float): Float {
+        return if (scale >= 0.999f) value else (value - 0.5f) / scale + 0.5f
+    }
+
+    /**
+     * Chooses the frame scale for the next analysed frame. While searching the scale alternates so both a
+     * far hand and a very close hand can be found. Once a hand is tracked the scale only changes with
+     * hysteresis (hand grew a lot / shrank a lot), because the tracker needs a consistent view.
+     */
+    private fun chooseNextScale(handTracked: Boolean, palmSize: Float) {
+        val padding = settingsSnapshot.closeRangePadding
+        if (padding < 0.02f) {
+            detectionScale = 1f
+            return
+        }
+        val near = 1f / (1f + 2f * padding)
+        if (!handTracked) {
+            searchFlip = !searchFlip
+            detectionScale = if (searchFlip) near else 1f
+            return
+        }
+        val current = detectionScale
+        detectionScale = when {
+            current >= 0.999f && palmSize > NEAR_ENTER_PALM -> near
+            current < 0.999f && palmSize < NEAR_EXIT_PALM -> 1f
+            current < 0.999f -> near
+            else -> 1f
+        }
+    }
+
     private fun onLandmarkerResult(result: HandLandmarkerResult) {
+        val scale = inFlightScale
+        val aspect = inFlightAspect
         isProcessingFrame.set(false)
 
         val now = SystemClock.uptimeMillis()
@@ -382,24 +584,46 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
             return
         }
 
+        val executor = TrackingStateBus.accessibilityExecutor
         val hand = result.landmarks().firstOrNull()
         if (hand.isNullOrEmpty()) {
-            val paused = TrackingStateBus.runtimeState.value.isPausedByClutch
-            if (!paused) {
-                TrackingStateBus.updateHud { it.copy(isVisible = false, holdProgress = 0f) }
-            }
+            chooseNextScale(handTracked = false, palmSize = 0f)
+            publishOutput(classifier.onHandLost(now), executor)
             return
         }
 
-        val points = hand.map { LandmarkPoint(it.x(), it.y(), it.z()) }
+        lastHandSeenMs = SystemClock.elapsedRealtime()
+        val points = hand.map {
+            LandmarkPoint(
+                x = remapToOriginalFrame(it.x(), scale),
+                y = remapToOriginalFrame(it.y(), scale),
+                z = it.z() / scale,
+            )
+        }
+        val palmSize = hypot((points[0].x - points[9].x) * aspect, points[0].y - points[9].y)
+        chooseNextScale(handTracked = true, palmSize = palmSize)
+
+        val world = result.worldLandmarks().firstOrNull()
+            ?.takeIf { it.size >= 21 }
+            ?.map { LandmarkPoint(it.x(), it.y(), it.z()) }
+
         val dm = resources.displayMetrics
         val output = classifier.processFrame(
             landmarks = points,
             timestampMs = now,
             screenWidthPx = dm.widthPixels,
             screenHeightPx = dm.heightPixels,
+            aspectRatio = aspect,
+            density = dm.density,
+            worldLandmarks = world,
         )
+        publishOutput(output, executor)
+    }
 
+    private fun publishOutput(
+        output: ClassifierOutput,
+        executor: com.example.data.AccessibilityActionExecutor?,
+    ) {
         TrackingStateBus.updateHud { prev ->
             prev.copy(
                 screenX = output.cursorX,
@@ -421,7 +645,6 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
             }
         }
 
-        val executor = TrackingStateBus.accessibilityExecutor
         for (event in output.events) {
             when (event) {
                 is GestureEvent.Tap -> executor?.performTap(event.x, event.y)
@@ -439,6 +662,7 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
                 GestureEvent.Home -> executor?.performHome()
                 GestureEvent.SystemBack -> executor?.performBack()
                 is GestureEvent.SwitchRecentApp -> executor?.performSwitchRecentApp(event.direction)
+                GestureEvent.AppSwitcherFlick -> executor?.performAppSwitcherFlick()
                 GestureEvent.TakeScreenshot -> executor?.performScreenshot()
                 GestureEvent.ActivateVoice -> {
                     executor?.triggerHapticPulse(heavy = true)
@@ -457,11 +681,15 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
 
     private fun stopCameraAndLandmarker() {
         runCatching { cameraProvider?.unbindAll() }
+        isCameraBound = false
         cameraProvider = null
         runCatching { handLandmarker?.close() }
         handLandmarker = null
         cameraExecutor?.shutdown()
         cameraExecutor = null
+        rawBitmap = null
+        frameBitmap = null
+        frameCanvas = null
     }
 
     private fun stopTrackingAndSelf() {
@@ -554,6 +782,18 @@ class HandTrackingForegroundService : Service(), LifecycleOwner {
         const val ACTION_START = "com.example.action.START_TRACKING"
         const val ACTION_STOP = "com.example.action.STOP_TRACKING"
         const val ACTION_TOGGLE_PAUSE = "com.example.action.TOGGLE_PAUSE"
+
+        // Adaptive analysis rate (battery saver)
+        private const val HAND_ACTIVE_WINDOW_MS = 1500L
+        private const val DEEP_IDLE_AFTER_MS = 15_000L
+        private const val SEARCH_INTERVAL_MS = 140L
+        private const val DEEP_IDLE_INTERVAL_MS = 330L
+        private const val PAUSED_INTERVAL_MS = 120L
+        private const val RESULT_WATCHDOG_MS = 1000L
+
+        // Close-range scaling hysteresis (palm length as a fraction of frame height)
+        private const val NEAR_ENTER_PALM = 0.26f
+        private const val NEAR_EXIT_PALM = 0.15f
 
         fun start(context: Context) {
             val intent = Intent(context, HandTrackingForegroundService::class.java).apply {
