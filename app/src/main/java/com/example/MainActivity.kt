@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.PanTool
 import androidx.compose.material3.Icon
@@ -52,6 +53,7 @@ import com.example.ui.PermissionHelper
 import com.example.ui.screens.AliasesScreen
 import com.example.ui.screens.ControlScreen
 import com.example.ui.screens.TuningScreen
+import com.example.ui.screens.TutorialScreen
 import com.example.ui.theme.HudCyan
 import com.example.ui.theme.JarvisAirTheme
 
@@ -59,11 +61,16 @@ private enum class ConsoleTab(
     val labelRes: Int,
     val icon: ImageVector,
     val tag: String,
+    val fallbackLabel: String? = null,
 ) {
     CONTROL(R.string.nav_control, Icons.Outlined.PanTool, "tab_control"),
+    LEARN(0, Icons.Filled.School, "tab_learn", fallbackLabel = "Learn"),
     ALIASES(R.string.nav_aliases, Icons.Filled.RecordVoiceOver, "tab_aliases"),
     TUNING(R.string.nav_tuning, Icons.Filled.Tune, "tab_tuning"),
 }
+
+@Composable
+private fun ConsoleTab.label(): String = fallbackLabel ?: stringResource(labelRes)
 
 class MainActivity : ComponentActivity() {
 
@@ -142,10 +149,10 @@ private fun JarvisConsoleApp(viewModel: JarvisViewModel) {
                                 icon = {
                                     Icon(
                                         imageVector = tab.icon,
-                                        contentDescription = stringResource(tab.labelRes),
+                                        contentDescription = tab.label(),
                                     )
                                 },
-                                label = { Text(stringResource(tab.labelRes)) },
+                                label = { Text(tab.label()) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = HudCyan,
                                     selectedTextColor = HudCyan,
@@ -176,10 +183,10 @@ private fun JarvisConsoleApp(viewModel: JarvisViewModel) {
                                 icon = {
                                     Icon(
                                         imageVector = tab.icon,
-                                        contentDescription = stringResource(tab.labelRes),
+                                        contentDescription = tab.label(),
                                     )
                                 },
-                                label = { Text(stringResource(tab.labelRes)) },
+                                label = { Text(tab.label()) },
                                 modifier = Modifier.testTag(tab.tag),
                             )
                         }
@@ -217,6 +224,10 @@ private fun JarvisConsoleApp(viewModel: JarvisViewModel) {
                             onFetchModel = viewModel::fetchHandModel,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+
+                    ConsoleTab.LEARN -> {
+                        TutorialScreen(modifier = Modifier.weight(1f))
                     }
 
                     ConsoleTab.ALIASES -> {
